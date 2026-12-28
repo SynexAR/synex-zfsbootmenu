@@ -1,0 +1,54 @@
+synex-zfsbootmenu (3.1.0+synex3) stable; urgency=medium
+
+  * Activate the synex-zfsbootmenu-deployed dpkg trigger after a
+    successful deployment, so interested packages can react to a new
+    ZFSBootMenu EFI image.
+  * The trigger is a no-op when no installed package declares interest.
+
+ -- Synex Team <root@synex.ar>  Wed, 11 Nov 2026 23:45:00 -0300
+
+synex-zfsbootmenu (3.1.0+synex2) stable; urgency=medium
+
+  * Validate an existing ZFSBootMenu UEFI entry against the currently
+    mounted GPT EFI System Partition before reusing it.
+  * Recreate only a stale ZFSBootMenu entry when its partition number or
+    GPT PARTUUID no longer matches the current EFI System Partition.
+  * Preserve all unrelated firmware entries and keep ZFSBootMenu first in
+    BootOrder after stale-entry reconciliation.
+  * Limit build artifact cleanup to the version currently being built.
+
+ -- Synex Team <root@synex.ar>  Sun, 01 Nov 2026 16:15:00 -0300
+
+synex-zfsbootmenu (3.1.0+synex1) stable; urgency=medium
+
+  * Initial Synex Linux package.
+  * Integrate the official ZFSBootMenu 3.1.0 x86_64 Linux 6.12 EFI
+    release image without redistributing the upstream binary.
+  * Download the pinned official ZFSBootMenu EFI image directly from
+    upstream during package configuration when a valid local copy is
+    not already available.
+  * Require SHA256 verification of the downloaded and deployed EFI image.
+  * Keep the verified local master under /var/lib/synex-zfsbootmenu.
+  * Reuse a valid local master during package reinstallation without
+    requiring a new upstream download.
+  * Deploy ZFSBootMenu to /boot/efi/EFI/ZBM/VMLINUZ.EFI.
+  * Register or reuse a dedicated ZFSBootMenu UEFI firmware entry.
+  * Place ZFSBootMenu first in UEFI BootOrder while preserving existing
+    firmware entries, including the Synex GRUB fallback.
+  * Support package reinstallation as the recovery mechanism for a
+    missing or damaged deployed EFI image.
+  * Remove the ZFSBootMenu firmware entry and deployed EFI image when the
+    package is removed.
+  * Preserve the verified local master across normal package removal so
+    a later reinstallation can be completed without downloading the EFI
+    image again.
+  * Remove the verified local master when the package is purged.
+  * Preserve the deployed EFI image if firmware variables cannot be
+    cleaned safely, avoiding a broken UEFI entry pointing to a missing
+    boot image.
+  * Validate permanent platform requirements before unpacking so
+    unsupported non-ZFS, non-UEFI or invalid EFI System Partition
+    environments are rejected without proceeding with package unpacking.
+  * Do not modify GRUB, ZFS bootfs or org.zfsbootmenu properties.
+
+ -- Synex Team <root@synex.ar>  Thu, 03 Sep 2026 01:43:00 -0300

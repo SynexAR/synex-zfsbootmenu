@@ -1,0 +1,123 @@
+synex-zfsbootmenu for Synex Linux
+=================================
+
+This package provides the Synex Linux integration for the official
+prebuilt ZFSBootMenu EFI release image.
+
+Supported platform
+------------------
+
+The initial Synex package supports amd64 systems booted through UEFI
+with the EFI System Partition mounted at:
+
+    /boot/efi
+
+The running root filesystem must be ZFS.
+
+Upstream ZFSBootMenu image
+--------------------------
+
+The ZFSBootMenu EFI image is not included in this Debian package.
+
+During package configuration, synex-zfsbootmenu obtains the following
+official upstream release image directly from the ZFSBootMenu project:
+
+    ZFSBootMenu v3.1.0
+    zfsbootmenu-release-x86_64-v3.1.0-linux6.12.EFI
+
+The package accepts only the image with this SHA256:
+
+    131d55c7b385df8cd319d267b6aa15d97f8c32c94f5149bd906556715fadf4e7
+
+An existing local image with the expected SHA256 is reused without
+downloading it again.
+
+The verified local master is stored at:
+
+    /var/lib/synex-zfsbootmenu/VMLINUZ.EFI
+
+The bootable copy is deployed to:
+
+    /boot/efi/EFI/ZBM/VMLINUZ.EFI
+
+The upstream image remains subject to the copyright and licensing terms
+of ZFSBootMenu and the third-party software contained in that image.
+Synex does not include, modify or relicense the upstream EFI image.
+
+Firmware integration
+--------------------
+
+Package configuration creates or reuses a firmware entry named:
+
+    ZFSBootMenu
+
+pointing to:
+
+    \EFI\ZBM\VMLINUZ.EFI
+
+The ZFSBootMenu entry is placed first in UEFI BootOrder.
+
+On GPT systems, an existing ZFSBootMenu entry is reused only when its
+partition number and GPT PARTUUID match the EFI System Partition currently
+mounted at /boot/efi. If the matching entry points to an older or recreated
+EFI System Partition, only that stale ZFSBootMenu entry is removed and
+recreated for the current ESP.
+
+All other existing firmware entries are preserved, including the Synex
+GRUB entry, which remains available as a fallback.
+
+The package does not:
+
+  * remove or replace Synex GRUB;
+  * modify the ZFS pool bootfs property;
+  * set org.zfsbootmenu properties;
+  * build a local ZFSBootMenu image;
+  * install or use generate-zbm or dracut.
+
+Recovery
+--------
+
+If the copy on the EFI System Partition is deleted or damaged while the
+verified local master remains available, reinstall the package:
+
+    apt install --reinstall synex-zfsbootmenu
+
+The existing verified master will be reused and the EFI System Partition
+copy will be restored without downloading ZFSBootMenu again.
+
+If the local master is missing or fails SHA256 verification, package
+configuration downloads the pinned official upstream image again and
+accepts it only if its SHA256 matches the value expected by this package.
+
+Secure Boot
+-----------
+
+This Synex integration does not configure Secure Boot trust or signing
+for the upstream prebuilt ZFSBootMenu EFI image.
+
+
+Removal
+-------
+
+Removing synex-zfsbootmenu removes the ZFSBootMenu UEFI firmware entry
+created by this package and removes the deployed EFI image from:
+
+    /boot/efi/EFI/ZBM/VMLINUZ.EFI
+
+The verified local master under:
+
+    /var/lib/synex-zfsbootmenu
+
+is preserved after a normal package removal. This allows a later
+reinstallation to reuse the previously verified image without downloading
+ZFSBootMenu again.
+
+Purging synex-zfsbootmenu performs the same firmware and EFI cleanup and
+also removes the locally downloaded master image.
+
+Existing firmware entries unrelated to ZFSBootMenu are preserved.
+
+If UEFI firmware variables cannot be accessed during removal or purge,
+the deployed EFI image is intentionally retained rather than leaving a
+firmware entry pointing to a missing boot image. A warning is emitted so
+the remaining firmware state can be cleaned manually.

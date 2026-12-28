@@ -1,0 +1,121 @@
+#!/bin/sh
+
+set -u
+
+PACKAGE="synex-zfsbootmenu"
+
+MASTER_DIRECTORY="/var/lib/synex-zfsbootmenu"
+
+ESP_MOUNTPOINT="/boot/efi"
+EFI_DIRECTORY="${ESP_MOUNTPOINT}/EFI/ZBM"
+EFI_TARGET="${EFI_DIRECTORY}/VMLINUZ.EFI"
+
+EFI_LABEL="ZFSBootMenu"
+
+
+warn()
+{
+    echo "${PACKAGE}: WARNING: $*" >&2
+}
+
+
+get_zfsbootmenu_entry_ids()
+{
+    efibootmgr -v 2>/dev/null \
+        | grep -E '^Boot[0-9A-Fa-f]{4}\*?[[:space:]]+ZFSBootMenu[[:space:]]' \
+        | grep -Fi 'File(\EFI\ZBM\VMLINUZ.EFI)' \
+        | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\).*/\1/p'
+}
+
+
+remove_firmware_integration()
+{
+    NVRAM_CLEAN="no"
+
+    if ! command -v efibootmgr >/dev/null 2>&1; then
+        warn "efibootmgr is unavailable; the firmware entry cannot be removed"
+    elif [ ! -d /sys/firmware/efi/efivars ]; then
+        warn "UEFI firmware variables are unavailable; the firmware entry cannot be removed"
+    elif ! efibootmgr >/dev/null 2>&1; then
+        warn "UEFI firmware variables cannot be accessed; the firmware entry cannot be removed"
+    else
+        ENTRY_IDS="$(
+            get_zfsbootmenu_entry_ids
+        )"
+
+        DELETE_FAILED="no"
+
+        for ENTRY in ${ENTRY_IDS}; do
+            if efibootmgr \
+                --bootnum "${ENTRY}" \
+                --delete-bootnum
+            then
+                echo "${PACKAGE}: removed ZFSBootMenu firmware entry Boot${ENTRY}"
+            else
+                warn "unable to remove ZFSBootMenu firmware entry Boot${ENTRY}"
+                DELETE_FAILED="yes"
+            fi
+        done
+
+        REMAINING_IDS="$(
+            get_zfsbootmenu_entry_ids
+        )"
+
+        if [ "${DELETE_FAILED}" = "no" ] && [ -z "${REMAINING_IDS}" ]; then
+            NVRAM_CLEAN="yes"
+        else
+            warn "a ZFSBootMenu firmware entry may still be present"
+        fi
+    fi
+
+
+    if [ "${NVRAM_CLEAN}" != "yes" ]; then
+        if [ -e "${EFI_TARGET}" ]; then
+            warn "keeping ${EFI_TARGET} to avoid leaving a firmware entry pointing to a missing EFI image"
+        fi
+
+        return 0
+    fi
+
+
+    if command -v findmnt >/dev/null 2>&1 \
+        && findmnt \
+            --raw \
+            --noheadings \
+            --mountpoint "${ESP_MOUNTPOINT}" \
+            >/dev/null 2>&1
+    then
+        if [ -e "${EFI_TARGET}" ]; then
+            rm -f "${EFI_TARGET}"
+            echo "${PACKAGE}: removed ${EFI_TARGET}"
+        fi
+
+        rmdir "${EFI_DIRECTORY}" 2>/dev/null || true
+    else
+        warn "${ESP_MOUNTPOINT} is not mounted; the deployed EFI image could not be removed"
+    fi
+}
+
+
+case "${1:-}" in
+    remove)
+        remove_firmware_integration
+        ;;
+
+    purge)
+        remove_firmware_integration
+
+        if [ -d "${MASTER_DIRECTORY}" ]; then
+            rm -rf "${MASTER_DIRECTORY}"
+            echo "${PACKAGE}: removed ${MASTER_DIRECTORY}"
+        fi
+        ;;
+
+    upgrade|failed-upgrade|abort-install|abort-upgrade|disappear)
+        ;;
+
+    *)
+        ;;
+esac
+
+exit 0

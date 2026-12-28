@@ -1,0 +1,33 @@
+Source: synex-zfsbootmenu
+Section: admin
+Priority: optional
+Maintainer: Synex Team <root@synex.ar>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.2
+Rules-Requires-Root: no
+Homepage: https://synex.ar/
+
+Package: synex-zfsbootmenu
+Architecture: amd64
+Depends:
+ ${misc:Depends},
+ ca-certificates,
+ curl,
+ efibootmgr,
+ util-linux,
+ zfsutils-linux
+Description: ZFSBootMenu EFI integration for Synex Linux
+ Downloads a pinned official ZFSBootMenu EFI release image and integrates
+ it with UEFI firmware on Synex Linux ZFS installations.
+ .
+ The downloaded image is cryptographically verified against the SHA256
+ expected by this package before it is deployed to the EFI System
+ Partition.
+ .
+ The package registers a dedicated ZFSBootMenu firmware entry and places
+ it first in BootOrder while preserving the existing Synex GRUB entry as
+ a fallback.
+ .
+ This package does not include or modify the upstream ZFSBootMenu EFI
+ image, replace GRUB, modify ZFSBootMenu dataset properties, change the
+ pool bootfs property or generate local ZFSBootMenu images.

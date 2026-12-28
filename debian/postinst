@@ -1,0 +1,488 @@
+#!/bin/sh
+
+set -eu
+
+PACKAGE="synex-zfsbootmenu"
+
+ZBM_VERSION="3.1.0"
+EFI_FILENAME="zfsbootmenu-release-x86_64-v3.1.0-linux6.12.EFI"
+EFI_URL="https://github.com/zbm-dev/zfsbootmenu/releases/download/v3.1.0/${EFI_FILENAME}"
+EFI_SHA256="131d55c7b385df8cd319d267b6aa15d97f8c32c94f5149bd906556715fadf4e7"
+
+MASTER_DIRECTORY="/var/lib/synex-zfsbootmenu"
+MASTER_EFI="${MASTER_DIRECTORY}/VMLINUZ.EFI"
+
+ESP_MOUNTPOINT="/boot/efi"
+EFI_DIRECTORY="${ESP_MOUNTPOINT}/EFI/ZBM"
+EFI_TARGET="${EFI_DIRECTORY}/VMLINUZ.EFI"
+
+EFI_LABEL="ZFSBootMenu"
+EFI_LOADER='\EFI\ZBM\VMLINUZ.EFI'
+
+TEMP_MASTER=""
+TEMP_EFI=""
+STALE_ENTRY=""
+
+
+cleanup()
+{
+    if [ -n "${TEMP_MASTER}" ]; then
+        rm -f "${TEMP_MASTER}"
+    fi
+
+    if [ -n "${TEMP_EFI}" ]; then
+        rm -f "${TEMP_EFI}"
+    fi
+}
+
+
+fail()
+{
+    echo "${PACKAGE}: ERROR: $*" >&2
+    exit 1
+}
+
+
+master_is_valid()
+{
+    if [ ! -f "${MASTER_EFI}" ]; then
+        return 1
+    fi
+
+    printf '%s  %s\n' \
+        "${EFI_SHA256}" \
+        "${MASTER_EFI}" \
+        | sha256sum -c - >/dev/null 2>&1
+}
+
+
+get_zfsbootmenu_entry_ids()
+{
+    efibootmgr -v 2>/dev/null \
+        | grep -E '^Boot[0-9A-Fa-f]{4}\*?[[:space:]]+ZFSBootMenu[[:space:]]' \
+        | grep -Fi 'File(\EFI\ZBM\VMLINUZ.EFI)' \
+        | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\).*/\1/p'
+}
+
+
+get_zfsbootmenu_entry_line()
+{
+    ENTRY_ID="$1"
+
+    efibootmgr -v 2>/dev/null \
+        | grep -E "^Boot${ENTRY_ID}\*?[[:space:]]+ZFSBootMenu[[:space:]]" \
+        | grep -Fi 'File(\EFI\ZBM\VMLINUZ.EFI)' \
+        | sed -n '1p'
+}
+
+
+entry_matches_current_gpt_esp()
+{
+    ENTRY_ID="$1"
+    ENTRY_LINE="$(get_zfsbootmenu_entry_line "${ENTRY_ID}")"
+
+    ENTRY_PARTITION_NUMBER="$(
+        printf '%s\n' "${ENTRY_LINE}" \
+            | sed -n 's/.*HD(\([0-9][0-9]*\),GPT,.*/\1/p'
+    )"
+
+    ENTRY_PARTUUID="$(
+        printf '%s\n' "${ENTRY_LINE}" \
+            | sed -n 's/.*HD([0-9][0-9]*,GPT,\([^,)]*\),.*/\1/p' \
+            | tr '[:upper:]' '[:lower:]'
+    )"
+
+    [ -n "${ENTRY_PARTITION_NUMBER}" ] \
+        && [ -n "${ENTRY_PARTUUID}" ] \
+        && [ "${ENTRY_PARTITION_NUMBER}" = "${ESP_PARTITION_NUMBER}" ] \
+        && [ "${ENTRY_PARTUUID}" = "${ESP_PARTUUID}" ]
+}
+
+
+trap cleanup EXIT HUP INT TERM
+
+
+case "${1:-}" in
+    configure)
+        ;;
+    *)
+        exit 0
+        ;;
+esac
+
+
+ROOT_FSTYPE="$(
+    findmnt \
+        --raw \
+        --noheadings \
+        --target / \
+        --output FSTYPE \
+        2>/dev/null \
+        || true
+)"
+
+if [ "${ROOT_FSTYPE}" != "zfs" ]; then
+    fail "the running root filesystem is not ZFS"
+fi
+
+
+if [ ! -d /sys/firmware/efi/efivars ]; then
+    fail "the running system was not booted through UEFI"
+fi
+
+
+if ! efibootmgr >/dev/null 2>&1; then
+    fail "UEFI firmware variables are not available through efibootmgr"
+fi
+
+
+if ! command -v curl >/dev/null 2>&1; then
+    fail "curl is not available"
+fi
+
+
+ESP_INFO="$(
+    findmnt \
+        --raw \
+        --noheadings \
+        --mountpoint "${ESP_MOUNTPOINT}" \
+        --output SOURCE,FSTYPE \
+        2>/dev/null \
+        || true
+)"
+
+if [ -z "${ESP_INFO}" ]; then
+    fail "${ESP_MOUNTPOINT} is not a mounted filesystem"
+fi
+
+
+ESP_SOURCE="$(printf '%s\n' "${ESP_INFO}" | awk '{print $1}')"
+ESP_FSTYPE="$(printf '%s\n' "${ESP_INFO}" | awk '{print $2}')"
+
+case "${ESP_FSTYPE}" in
+    vfat|fat|fat32)
+        ;;
+    *)
+        fail "${ESP_MOUNTPOINT} is not a FAT EFI System Partition"
+        ;;
+esac
+
+
+ESP_DEVICE="$(readlink -f "${ESP_SOURCE}")"
+
+if [ ! -b "${ESP_DEVICE}" ]; then
+    fail "unable to resolve the EFI System Partition block device"
+fi
+
+
+ESP_TYPE="$(
+    lsblk \
+        --nodeps \
+        --noheadings \
+        --output TYPE \
+        "${ESP_DEVICE}" \
+        | tr -d '[:space:]'
+)"
+
+if [ "${ESP_TYPE}" != "part" ]; then
+    fail "the EFI System Partition source is not a block partition"
+fi
+
+
+ESP_PARENT="$(
+    lsblk \
+        --nodeps \
+        --noheadings \
+        --output PKNAME \
+        "${ESP_DEVICE}" \
+        | tr -d '[:space:]'
+)"
+
+ESP_PARTITION_NUMBER="$(
+    lsblk \
+        --nodeps \
+        --noheadings \
+        --output PARTN \
+        "${ESP_DEVICE}" \
+        | tr -d '[:space:]'
+)"
+
+
+if [ -z "${ESP_PARENT}" ]; then
+    fail "unable to determine the parent disk of the EFI System Partition"
+fi
+
+if [ -z "${ESP_PARTITION_NUMBER}" ]; then
+    fail "unable to determine the EFI System Partition number"
+fi
+
+
+ESP_DISK="/dev/${ESP_PARENT}"
+
+if [ ! -b "${ESP_DISK}" ]; then
+    fail "unable to resolve the EFI System Partition parent disk"
+fi
+
+
+ESP_PARTITION_TABLE="$(
+    lsblk \
+        --nodeps \
+        --noheadings \
+        --output PTTYPE \
+        "${ESP_DISK}" \
+        | tr -d '[:space:]' \
+        | tr '[:upper:]' '[:lower:]'
+)"
+
+ESP_PARTUUID=""
+
+if [ "${ESP_PARTITION_TABLE}" = "gpt" ]; then
+    ESP_PARTUUID="$(
+        lsblk \
+            --nodeps \
+            --noheadings \
+            --output PARTUUID \
+            "${ESP_DEVICE}" \
+            | tr -d '[:space:]' \
+            | tr '[:upper:]' '[:lower:]'
+    )"
+
+    if [ -z "${ESP_PARTUUID}" ]; then
+        fail "unable to determine the GPT PARTUUID of the EFI System Partition"
+    fi
+fi
+
+
+install \
+    -d \
+    -m 0755 \
+    "${MASTER_DIRECTORY}"
+
+
+if master_is_valid; then
+    echo "${PACKAGE}: using verified local ZFSBootMenu ${ZBM_VERSION} EFI image"
+else
+    if [ -e "${MASTER_EFI}" ]; then
+        echo "${PACKAGE}: local ZFSBootMenu EFI image is invalid; downloading a verified replacement"
+    else
+        echo "${PACKAGE}: downloading ZFSBootMenu ${ZBM_VERSION} EFI image"
+    fi
+
+    TEMP_MASTER="${MASTER_DIRECTORY}/.VMLINUZ.EFI.download.$$"
+
+    rm -f "${TEMP_MASTER}"
+
+    if ! curl \
+        --fail \
+        --location \
+        --silent \
+        --show-error \
+        --retry 3 \
+        --retry-delay 2 \
+        --connect-timeout 20 \
+        --proto '=https' \
+        --proto-redir '=https' \
+        --output "${TEMP_MASTER}" \
+        "${EFI_URL}"
+    then
+        fail "unable to download the official ZFSBootMenu EFI image"
+    fi
+
+    if ! printf '%s  %s\n' \
+        "${EFI_SHA256}" \
+        "${TEMP_MASTER}" \
+        | sha256sum -c - >/dev/null 2>&1
+    then
+        fail "downloaded ZFSBootMenu EFI image failed SHA256 verification"
+    fi
+
+    chmod 0644 "${TEMP_MASTER}"
+
+    mv \
+        -f \
+        "${TEMP_MASTER}" \
+        "${MASTER_EFI}"
+
+    TEMP_MASTER=""
+fi
+
+
+if ! master_is_valid; then
+    fail "verified local ZFSBootMenu EFI image is unavailable"
+fi
+
+
+install \
+    -d \
+    -m 0755 \
+    "${EFI_DIRECTORY}"
+
+
+TEMP_EFI="${EFI_DIRECTORY}/.VMLINUZ.EFI.new.$$"
+
+rm -f "${TEMP_EFI}"
+
+
+install \
+    -m 0644 \
+    "${MASTER_EFI}" \
+    "${TEMP_EFI}"
+
+
+if ! printf '%s  %s\n' \
+    "${EFI_SHA256}" \
+    "${TEMP_EFI}" \
+    | sha256sum -c - >/dev/null 2>&1
+then
+    fail "temporary EFI image failed SHA256 verification"
+fi
+
+
+mv \
+    -f \
+    "${TEMP_EFI}" \
+    "${EFI_TARGET}"
+
+TEMP_EFI=""
+
+
+if ! printf '%s  %s\n' \
+    "${EFI_SHA256}" \
+    "${EFI_TARGET}" \
+    | sha256sum -c - >/dev/null 2>&1
+then
+    fail "deployed EFI image failed SHA256 verification"
+fi
+
+
+sync "${EFI_TARGET}" 2>/dev/null || sync
+
+
+ENTRY_IDS="$(
+    get_zfsbootmenu_entry_ids
+)"
+
+ENTRY_COUNT="$(
+    printf '%s\n' "${ENTRY_IDS}" \
+        | sed '/^$/d' \
+        | wc -l \
+        | tr -d '[:space:]'
+)"
+
+
+if [ "${ENTRY_COUNT}" -gt 1 ]; then
+    fail "multiple UEFI firmware entries named ZFSBootMenu already exist"
+fi
+
+
+if [ "${ENTRY_COUNT}" -eq 1 ] \
+    && [ "${ESP_PARTITION_TABLE}" = "gpt" ]
+then
+    EXISTING_ENTRY="$(
+        printf '%s\n' "${ENTRY_IDS}" \
+            | sed -n '1p' \
+            | tr '[:lower:]' '[:upper:]'
+    )"
+
+    if ! entry_matches_current_gpt_esp "${EXISTING_ENTRY}"; then
+        echo "${PACKAGE}: existing ZFSBootMenu firmware entry Boot${EXISTING_ENTRY} does not match the current GPT EFI System Partition; recreating it"
+
+        if ! efibootmgr \
+            --bootnum "${EXISTING_ENTRY}" \
+            --delete-bootnum
+        then
+            fail "unable to remove stale ZFSBootMenu firmware entry Boot${EXISTING_ENTRY}"
+        fi
+
+        STALE_ENTRY="${EXISTING_ENTRY}"
+        ENTRY_IDS=""
+        ENTRY_COUNT=0
+    fi
+fi
+
+
+if [ "${ENTRY_COUNT}" -eq 0 ]; then
+    efibootmgr \
+        --create \
+        --disk "${ESP_DISK}" \
+        --part "${ESP_PARTITION_NUMBER}" \
+        --label "${EFI_LABEL}" \
+        --loader "${EFI_LOADER}"
+
+    ENTRY_IDS="$(
+        get_zfsbootmenu_entry_ids
+    )"
+
+    ENTRY_COUNT="$(
+        printf '%s\n' "${ENTRY_IDS}" \
+            | sed '/^$/d' \
+            | wc -l \
+            | tr -d '[:space:]'
+    )"
+
+    if [ "${ENTRY_COUNT}" -ne 1 ]; then
+        fail "unable to identify the newly created ZFSBootMenu firmware entry"
+    fi
+fi
+
+
+ZBM_ENTRY="$(
+    printf '%s\n' "${ENTRY_IDS}" \
+        | sed -n '1p' \
+        | tr '[:lower:]' '[:upper:]'
+)"
+
+
+CURRENT_ORDER="$(
+    efibootmgr \
+        | sed -n \
+            's/^BootOrder:[[:space:]]*//p'
+)"
+
+
+NEW_ORDER="${ZBM_ENTRY}"
+
+OLD_IFS="${IFS}"
+IFS=','
+
+for ENTRY in ${CURRENT_ORDER}; do
+    ENTRY="$(
+        printf '%s' "${ENTRY}" \
+            | tr \
+                '[:lower:]' \
+                '[:upper:]' \
+            | tr -d '[:space:]'
+    )"
+
+    if [ -z "${ENTRY}" ]; then
+        continue
+    fi
+
+    if [ "${ENTRY}" = "${ZBM_ENTRY}" ]; then
+        continue
+    fi
+
+    if [ -n "${STALE_ENTRY}" ] && [ "${ENTRY}" = "${STALE_ENTRY}" ]; then
+        continue
+    fi
+
+    NEW_ORDER="${NEW_ORDER},${ENTRY}"
+done
+
+IFS="${OLD_IFS}"
+
+
+efibootmgr \
+    --bootorder "${NEW_ORDER}"
+
+
+echo "${PACKAGE}: installed ${EFI_TARGET}"
+echo "${PACKAGE}: ZFSBootMenu firmware entry is Boot${ZBM_ENTRY}"
+echo "${PACKAGE}: ZFSBootMenu is first in BootOrder"
+echo "${PACKAGE}: existing firmware entries were preserved"
+
+# Notify interested packages that a verified ZFSBootMenu image was deployed.
+# No-op when no installed package declares interest in this trigger.
+dpkg-trigger --no-await synex-zfsbootmenu-deployed || true
+
+exit 0

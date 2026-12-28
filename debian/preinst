@@ -1,0 +1,67 @@
+#!/bin/sh
+
+set -eu
+
+PACKAGE="synex-zfsbootmenu"
+
+ESP_MOUNTPOINT="/boot/efi"
+
+
+fail()
+{
+    echo "${PACKAGE}: ERROR: $*" >&2
+    exit 1
+}
+
+
+case "${1:-}" in
+    install|upgrade)
+        ;;
+    abort-upgrade)
+        exit 0
+        ;;
+    *)
+        exit 0
+        ;;
+esac
+
+
+ROOT_FSTYPE=""
+ESP_FSTYPE=""
+
+while IFS=' ' read -r SOURCE TARGET FSTYPE OPTIONS REST; do
+    if [ "${TARGET}" = "/" ]; then
+        ROOT_FSTYPE="${FSTYPE}"
+    fi
+
+    if [ "${TARGET}" = "${ESP_MOUNTPOINT}" ]; then
+        ESP_FSTYPE="${FSTYPE}"
+    fi
+done < /proc/self/mounts
+
+
+if [ "${ROOT_FSTYPE}" != "zfs" ]; then
+    fail "the running root filesystem is not ZFS"
+fi
+
+
+if [ ! -d /sys/firmware/efi/efivars ]; then
+    fail "the running system was not booted through UEFI"
+fi
+
+
+if [ -z "${ESP_FSTYPE}" ]; then
+    fail "${ESP_MOUNTPOINT} is not a mounted filesystem"
+fi
+
+
+case "${ESP_FSTYPE}" in
+    vfat|fat|fat32)
+        ;;
+    *)
+        fail "${ESP_MOUNTPOINT} is not a FAT EFI System Partition"
+        ;;
+esac
+
+
+exit 0
